@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/ff8c1669a92f2e940794464130164ea73ed8c9a6";
+    bun2nix = {
+      url = "github:nix-community/bun2nix/0f2a1f0b6f42cebe3b149bf62d38754c5e0e9729";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     uv2nix = {
       url = "github:pyproject-nix/uv2nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -18,12 +22,14 @@
   outputs =
     {
       nixpkgs,
+      bun2nix,
       uv2nix,
       pyproject-build-systems,
       ...
     }:
     let
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      b2n = bun2nix.packages.x86_64-linux.default;
       inherit (pkgs) lib;
       inherit (lib.fileset) fileFilter toSource unions;
       pythonFiles = fileFilter (file: file.hasExt "py");
@@ -55,28 +61,12 @@
       };
 
       web = ./apps/webapp;
-      bunLock = web + "/bun.lock";
-      lockId = builtins.substring 0 12 (builtins.hashFile "sha256" bunLock);
-      webDeps =
-        pkgs.runCommand "holodeck-webapp-deps-${lockId}"
-          {
-            nativeBuildInputs = [ pkgs.bun ];
-            SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-            outputHashMode = "recursive";
-            outputHash = "sha256-3v4zIaVTvqc601t9KypTSVb0hOhL/JZsU0z7sgsRTks=";
-          }
-          ''
-            export HOME="$TMPDIR"
-            cp ${web + "/package.json"} package.json
-            cp ${bunLock} bun.lock
-            bun install --frozen-lockfile --ignore-scripts --backend copyfile
-            mv node_modules "$out"
-          '';
     in
     {
       formatter.x86_64-linux = pkgs.nixfmt-tree;
 
       packages.x86_64-linux = {
+        bun2nix = b2n;
         backend = pkgs.writeShellScriptBin "backend" ''
           : "''${APP_SECRET_KEY:?Set APP_SECRET_KEY for session signing}"
           cd ${api}
@@ -90,6 +80,7 @@
             root = web;
             fileset = unions [
               (web + "/package.json")
+              (web + "/bun.lock")
               (web + "/index.html")
               (web + "/vite.config.ts")
               (web + "/tsconfig.json")
@@ -101,18 +92,21 @@
             ];
           };
           nativeBuildInputs = [
-            pkgs.bun
-            pkgs.nodejs
+            b2n.hook
             pkgs.makeWrapper
+          ];
+          bunDeps = b2n.fetchBunDeps { bunNix = ./apps/webapp/bun.nix; };
+          dontRunLifecycleScripts = true;
+          bunInstallFlags = [
+            "--offline"
+            "--frozen-lockfile"
+            "--backend=copyfile"
           ];
           # OAuth starts directly on the callback host. Other requests use /api.
           VITE_AUTH_BACKEND_URL = "https://api.holodeck.danielkumlin.com";
           buildPhase = ''
             runHook preBuild
-            cp -r ${webDeps} node_modules
-            chmod u+w node_modules node_modules/{typescript,vite}/bin
-            patchShebangs node_modules/{typescript,vite}/bin
-            bun run build
+            bun --bun run build
             runHook postBuild
           '';
           installPhase = ''
@@ -126,8 +120,8 @@
             install -Dm644 -t "$out/lib/webapp/dist/$textures" \
               ${./apps/minecraft-threejs/src/static/textures/block}/{grass_top_green,grass_block_side,dirt,stone,oak_log,oak_log_top,oak_planks,oak_leaves,sand,glass}.png
             install -Dm644 ${./apps/minecraft-threejs/LICENSE} "$out/share/licenses/minecraft-threejs/LICENSE"
-            makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/webapp" \
-              --add-flags "$out/lib/webapp/server.mjs" \
+            makeWrapper ${pkgs.bun}/bin/bun "$out/bin/webapp" \
+              --add-flags "--no-env-file $out/lib/webapp/server.mjs" \
               --set-default PORT 3000 \
               --set-default BACKEND_PROXY_TARGET http://127.0.0.1:5000
             runHook postInstall
