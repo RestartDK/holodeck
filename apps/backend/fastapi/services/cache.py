@@ -67,7 +67,7 @@ def get_redis_client() -> Redis | None:
         _REDIS_CLIENT = client
         return _REDIS_CLIENT
     except RedisError:
-        log.warning("redis_unavailable url=%s", redis_url, exc_info=True)
+        log.warning("redis_unavailable")
         return None
 
 
